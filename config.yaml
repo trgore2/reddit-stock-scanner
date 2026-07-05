@@ -1,0 +1,227 @@
+# =============================================================================
+# Reddit Stock Scanner - configuration
+#
+# Every tunable knob in the pipeline lives here. Nothing below should ever
+# need to be hardcoded in the Python modules. Copy this file to
+# config.local.yaml if you want a personal/untracked copy with real
+# credentials, and pass --config config.local.yaml to main.py.
+# =============================================================================
+
+reddit:
+  # Create an app at https://www.reddit.com/prefs/apps (type: "script")
+  # to get a client_id / client_secret. See README.md for the walkthrough.
+  client_id: "YOUR_CLIENT_ID"
+  client_secret: "YOUR_CLIENT_SECRET"
+  user_agent: "reddit-stock-scanner/0.1 by u/YOUR_USERNAME"
+
+  subreddits:
+    - stocks
+    - pennystocks
+    - ValueInvesting
+    - wallstreetbets
+
+  # How far back (in days) to pull posts on a live scan.
+  time_window_days: 7
+
+  # Listing sort used when pulling submissions. "new" is required for the
+  # early-stopping window logic in collector.py to work correctly.
+  sort: new
+
+  # Safety caps so a single run can't runaway-consume API quota.
+  post_limit_per_subreddit: 500
+  comment_limit_per_post: 50
+
+  # How long cached posts/comments/authors are considered "fresh" before
+  # collector.py will re-fetch them from the API.
+  post_cache_ttl_hours: 6
+  author_cache_ttl_hours: 168 # 1 week - age/karma don't change fast
+
+rate_limit:
+  max_retries: 5
+  base_delay_seconds: 2.0
+  max_delay_seconds: 60.0
+  jitter_seconds: 1.0
+
+cache:
+  db_path: "data/cache.sqlite"
+
+tickers:
+  # NASDAQ Trader publishes plain-text symbol directories for all three
+  # major US exchange groupings (Nasdaq itself, and "other" which covers
+  # NYSE/AMEX/ARCA etc.) - these are what we validate candidate tickers
+  # against so random uppercase words don't get treated as stocks.
+  symbol_list_urls:
+    - "https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt"
+    - "https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt"
+  symbol_cache_path: "data/symbols.parquet"
+  symbol_cache_days: 7
+
+  min_ticker_len: 2
+  max_ticker_len: 5
+
+  # Standalone (non $-prefixed) uppercase-word matches are noisy because
+  # plenty of tickers are also common English words/acronyms (ALL, IT, ON,
+  # SO, CAN, ARE, GO...). We require a standalone-only ticker to be
+  # mentioned at least this many times across the whole corpus before we
+  # trust it. $CASHTAG mentions are always trusted immediately since the
+  # user explicitly marked it as a ticker.
+  standalone_min_occurrences: 3
+
+  # Words that would otherwise pass the regex + exchange-symbol check but
+  # are almost always not someone talking about the stock. Extend freely.
+  blocklist:
+    - DD
+    - CEO
+    - CFO
+    - COO
+    - CTO
+    - YOLO
+    - IMO
+    - IMHO
+    - USA
+    - ETF
+    - ETFS
+    - IPO
+    - EPS
+    - IRA
+    - ATH
+    - ATL
+    - FOMO
+    - FUD
+    - LOL
+    - LMAO
+    - WSB
+    - USD
+    - EUR
+    - GDP
+    - CPI
+    - FED
+    - SEC
+    - FDA
+    - FYI
+    - TLDR
+    - EDIT
+    - ELI5
+    - AI
+    - IT
+    - OK
+    - PS
+    - PM
+    - AM
+    - US
+    - UK
+    - EU
+    - NYSE
+    - Q1
+    - Q2
+    - Q3
+    - Q4
+    - HODL
+    - RIP
+    - CBS
+    - NBC
+    - ATM
+    - APR
+    - ROI
+    - B
+    - C
+
+signals:
+  # Composite score = weighted blend of these four pillars, each
+  # independently normalized to 0-100 across the tickers found in a run.
+  weights:
+    momentum: 0.30
+    quality: 0.25
+    credibility: 0.20
+    sentiment: 0.25
+
+  momentum:
+    # Days of mention history considered for the growth calculation.
+    lookback_days: 14
+    # The most recent slice of the lookback window used as the "now" bucket.
+    recent_days: 3
+    # Tickers whose total mention count this run falls below this
+    # percentile (of all detected tickers) get an "early discovery" boost.
+    early_discovery_percentile: 0.5
+    early_discovery_bonus: 1.5
+    # Tickers already above this percentile of total mentions are treated
+    # as "already hyped" and get their momentum score penalized.
+    peak_penalty_percentile: 0.9
+    peak_penalty_multiplier: 0.4
+
+  quality:
+    # A post/comment body shorter than this (characters) counts against
+    # the "substantive" ratio.
+    min_substantive_chars: 140
+    min_substantive_words: 8
+
+  credibility:
+    # Used only to normalize (log-scale) karma into a 0-100 score; not a
+    # hard cutoff. Hard cutoffs for "new account" live under pump_filter.
+    reference_account_age_days: 730
+    reference_karma: 10000
+
+  sentiment:
+    # How much weight the *dispersion* (std dev) of sentiment across
+    # comments contributes vs. the mean. Genuine debate (higher std) is
+    # treated as healthier than uniform euphoria (high mean, low std).
+    dispersion_weight: 0.35
+    # If mean compound sentiment is above this AND std is below
+    # euphoria_std_threshold, we apply an explicit "uniform euphoria"
+    # penalty on top of the blended score.
+    euphoria_mean_threshold: 0.6
+    euphoria_std_threshold: 0.15
+    euphoria_penalty: 0.25
+
+pump_filter:
+  # Accounts younger than this are "new" for the purposes of the
+  # new-account-dominance flag.
+  new_account_age_days: 90
+  new_account_mention_ratio_threshold: 0.5
+
+  # Near-duplicate phrasing detection (TF-IDF cosine similarity) across
+  # posts mentioning the same ticker.
+  duplicate_similarity_threshold: 0.85
+  duplicate_min_posts: 3
+  duplicate_pair_ratio_threshold: 0.3 # fraction of post pairs that must be near-duplicates to flag
+
+  # Micro-cap + coordinated-attention detection.
+  microcap_market_cap_usd: 50000000
+  microcap_mention_spike_multiplier: 3.0
+
+  # How hard flags drag the composite score down. adjusted = composite *
+  # (1 - pump_penalty_weight * pump_risk_score). Never drops a row.
+  pump_penalty_weight: 0.6
+
+fundamentals:
+  cache_db_path: "data/cache.sqlite"
+  cache_ttl_hours: 24
+
+  weights:
+    valuation: 0.35
+    debt: 0.15
+    cash: 0.15
+    dilution: 0.20
+    price_position: 0.15
+
+  dilution_flag_threshold_pct: 5.0 # shares outstanding growth YoY that triggers a dilution flag
+  min_components_for_confidence: 3 # below this many available fundamental inputs, mark low_confidence
+
+backtest:
+  horizons_weeks: [1, 4, 12]
+  score_deciles: 10
+  # A return above this (fractional, e.g. 0.0 = any positive return) counts
+  # as a "hit" when computing hit rate per decile.
+  hit_return_threshold: 0.0
+
+output:
+  csv_path: "output/rankings.csv"
+  backtest_csv_path: "output/backtest_results.csv"
+  top_n: 25
+  log_path: "output/scanner.log"
+  log_level: "INFO"
+  # Reddit engagement/signal score (0-100) a ticker must clear to "get onto
+  # the list" at all. Above that bar, FINAL RANK ORDER is driven by the
+  # fundamentals score, not the Reddit score - Reddit gets you noticed,
+  # fundamentals decide how undervalued you actually rank.
+  min_score_to_qualify: 35

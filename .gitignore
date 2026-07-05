@@ -1,0 +1,12 @@
+.claude/
+__pycache__/
+*.pyc
+.venv/
+venv/
+data/*.sqlite
+data/*.parquet
+data/raw/
+output/*.csv
+output/*.log
+config.local.yaml
+.env
